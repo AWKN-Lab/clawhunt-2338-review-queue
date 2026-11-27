@@ -21,15 +21,19 @@ Idempotency and state rules (M1 fix, 2026-11-28 rework):
   (same callback_id) still returns 200 duplicate-ignored.
 - On approval the callback snapshots the approved content and version
   (approved_body / approved_version) so export can bind to it (M2).
-- Submission binding (M12 fix, 2026-11-28 rework round 2): push_review
-  binds submit_body / submit_version at submission time. A callback only
-  applies when the output's current body and version still equal that
-  binding; content or a version changed after submission is rejected
-  with 409, changes nothing, and does not consume the callback_id, so
-  the same callback can succeed once the submitted content is restored
-  or the output is submitted again. The approval snapshot is therefore
-  always the submitted version, never whatever the body happens to be
-  at callback time.
+- Submission binding (M12 fix, 2026-11-28 rework round 2; M18 fix,
+  2026-11-28 rework round 3): push_review binds submit_body /
+  submit_version at submission time. A callback only applies when the
+  output's current body and version still equal that binding; content
+  or a version changed after submission is rejected with 409, changes
+  nothing, and does not consume the callback_id, so the same callback
+  can succeed once the submitted content is restored or the output is
+  submitted again. A missing binding (submit_version is None: the
+  output never went through push_review) is rejected with 409 as well,
+  changes nothing, and does not consume the callback_id. The approval
+  snapshot is taken directly from the binding (submit_body /
+  submit_version), never whatever the body happens to be at callback
+  time.
 """
 from __future__ import annotations
 
@@ -114,18 +118,23 @@ def handle_review_callback(
             409, False,
             "review item already in terminal state %s" % output.review_status)
 
-    # Submission binding (M12): this callback was issued for the version
-    # submitted for review. If the content or version changed after
-    # submission, the callback no longer refers to the current output:
-    # reject it (409), change nothing, and do not consume the
-    # callback_id, so the same callback can still apply once the
-    # submitted content is restored or the output is submitted again.
-    # A missing binding (submit_version None, output never submitted
-    # through push_review) skips this check.
-    if output.submit_version is not None and (
-        output.body != output.submit_body
-        or output.version != output.submit_version
-    ):
+    # Submission binding (M12, M18): this callback was issued for the
+    # version submitted for review. A missing binding (submit_version
+    # is None: the output never went through push_review) has nothing
+    # to approve: reject it (409), change nothing, and do not consume
+    # the callback_id, so the same callback can still apply once the
+    # output is submitted for review. If the content or version changed
+    # after submission, the callback no longer refers to the current
+    # output: reject it (409) the same way, so the same callback can
+    # still apply once the submitted content is restored or the output
+    # is submitted again.
+    if output.submit_version is None:
+        return CallbackResult(
+            409, False,
+            "missing submission binding: output was never submitted "
+            "for review (submit_version is None); submit it first")
+    if (output.body != output.submit_body
+            or output.version != output.submit_version):
         return CallbackResult(
             409, False,
             "content or version changed after submission for review "
@@ -134,9 +143,11 @@ def handle_review_callback(
     if decision == "approved":
         output.review_status = "approved"
         item.status = "approved"
-        # Snapshot the exact content and version that were approved.
-        output.approved_body = output.body
-        output.approved_version = output.version
+        # Snapshot the submitted binding directly (M18): the approval
+        # covers exactly what was submitted for review, never whatever
+        # the body happens to be at callback time.
+        output.approved_body = output.submit_body
+        output.approved_version = output.submit_version
     else:
         output.review_status = "rejected"
         output.review_comments = payload.get("comments", "")

@@ -25,8 +25,8 @@ review.
 - scripts/check_routes.py: route inventory check (acceptance criterion 3),
   covers sync and async functions and requires the export guard to be an
   actually enforced conditional raise, not mere guard keywords
-- scripts/mutation_check.py: mutation self-proof (13 mutations, all must be caught)
-- tests/test_review_queue.py: test suite (55 tests, including the 3 platform
+- scripts/mutation_check.py: mutation self-proof (14 mutations, all must be caught)
+- tests/test_review_queue.py: test suite (58 tests, including the 3 platform
   acceptance criteria)
 - review_config.yaml: review level, output types, callback path, export guard
 - data/output_types.md: the four output types and what each review item carries
@@ -45,8 +45,8 @@ pytest.
 Direct runs:
 
 ```bash
-python3 -m pytest -q tests/                 # test suite (55 tests)
-python3 scripts/mutation_check.py           # mutation self-proof (13 mutations)
+python3 -m pytest -q tests/                 # test suite (58 tests)
+python3 scripts/mutation_check.py           # mutation self-proof (14 mutations)
 python3 scripts/check_routes.py             # route inventory check
 ```
 
@@ -85,6 +85,15 @@ python3 scripts/check_routes.py             # route inventory check
    test_m12_rejected_callback_does_not_consume_callback_id. The
    approval snapshot is therefore always the submitted version, never
    whatever the body happens to be at callback time.
+   Rework round 3 2026-11-28 (M18): a missing submission binding is
+   rejected outright. An output that never went through push_review
+   (submit_version is None) gets 409 on approval and on rejection
+   alike, changes nothing, and does not consume the callback_id, so
+   the same callback can still apply once the output is submitted for
+   review, see test_m18_approve_without_binding_rejected,
+   test_m18_reject_without_binding_rejected. The approval snapshot is
+   taken directly from the binding (submit_body / submit_version),
+   see test_m18_approve_snapshot_uses_submitted_binding.
 3. Route inventory check confirms no interface sends outputs externally
    without review: see test_ac3_route_inventory_passes,
    test_ac3_route_checker_flags_planted_direct_send,
@@ -128,11 +137,16 @@ test_export_rejects_approved_without_snapshot.
 - Callback_id is a mandatory idempotency key; approved/rejected are
   terminal states. Export is bound to the approved snapshot: only the
   approved body at the approved version can be exported.
-- Submission binds content and version (rework round 2, M12): only the
-  version submitted for review can be approved; content or a version
-  changed after submission is rejected with 409. A tampered output is
-  fixed by restoring the submitted content or by submitting it again
-  (regenerate after rejection starts a new round and rebinds).
+- Submission binds content and version (rework round 2, M12; round 3,
+  M18): only the version submitted for review can be approved; content
+  or a version changed after submission is rejected with 409. A
+  missing binding (submit_version is None: the output never went
+  through push_review) is rejected with 409 on approval and on
+  rejection alike, without consuming the callback_id. The approval
+  snapshot is taken directly from the binding (submit_body /
+  submit_version). A tampered output is fixed by restoring the
+  submitted content or by submitting it again (regenerate after
+  rejection starts a new round and rebinds).
 - Adoption rate is approved / total per output type; a type with no
   outputs scores 0.0.
 - All data is fictional test data. No real personal information, company

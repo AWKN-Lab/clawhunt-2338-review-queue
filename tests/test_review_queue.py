@@ -422,6 +422,86 @@ def test_m12_rejected_callback_does_not_consume_callback_id():
     assert target.approved_body == "chapter v1 text"
 
 
+# ---- M18 rework round 3: a missing submission binding is rejected ----
+
+def _unbind(output):
+    """Simulate an output whose review item exists but which never went
+    through push_review: clear the submission binding. The queue item
+    stays pending and the output stays in_review, so the callback
+    reaches the binding check instead of 404."""
+    output.submit_body = ""
+    output.submit_version = None
+
+
+def test_m18_approve_without_binding_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    _unbind(target)
+    processed: set[str] = set()
+    payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+    signature = sign_payload(SECRET, payload)
+    result = run_callback(payload, signature, queue, outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert target.review_status == "in_review"
+    assert target.approved_body == ""
+    assert target.approved_version is None
+    assert queue.get(target.review_item_id).status == "pending"
+    assert len(processed) == 0
+    # The same callback can still apply once the binding is in place:
+    # submit the output again and the callback goes through.
+    target.submit_body = "chapter v1 text"
+    target.submit_version = 1
+    result = run_callback(payload, signature, queue, outputs, processed)
+    assert result.status_code == 200
+    assert result.applied is True
+    assert target.review_status == "approved"
+    assert target.approved_body == "chapter v1 text"
+    assert target.approved_version == 1
+
+
+def test_m18_reject_without_binding_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    _unbind(target)
+    processed: set[str] = set()
+    payload = callback_payload(target, "rejected", "tone is off",
+                               callback_id="cb-fict-001")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                          outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert target.review_status == "in_review"
+    assert target.review_comments == ""
+    assert queue.get(target.review_item_id).status == "pending"
+    assert len(processed) == 0
+
+
+def test_m18_approve_snapshot_uses_submitted_binding():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    # The body is edited away and restored to the submitted content
+    # before the callback: the approval snapshot must still be the
+    # submitted binding, not whatever the body was in between.
+    target.body = "edited in between"
+    target.body = "chapter v1 text"
+    payload = callback_payload(target, "approved")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue, outputs)
+    assert result.status_code == 200
+    assert result.applied is True
+    assert target.review_status == "approved"
+    assert target.approved_body == target.submit_body
+    assert target.approved_version == target.submit_version
+    assert target.approved_body == "chapter v1 text"
+    assert target.approved_version == 1
+
+
 # ---- AC3: route inventory confirms no direct-send interface ----
 
 def test_ac3_route_inventory_passes():

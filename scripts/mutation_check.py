@@ -37,8 +37,15 @@ M13: guard check uses OR over the two keywords (old code) -> an export
     second-round items M12/M13, same subjects -- M12 submission
     binding, M13 separate guard verification -- so no mapping table
     is needed; earlier rounds had no such coincidence.)
+M14: missing submission binding (old callback) -> an output that never
+    went through push_review (submit_version None) is still approved
+    by the old callback, but the new callback requires 409.
+    (Mapping note, rework round 3, 2026-11-28: script mutation M14
+    corresponds to GPT third-round item M18 -- missing submission
+    binding must be rejected with 409 -- same subject, different
+    number because the script numbering runs in sequence after M13.)
 Run: python3 scripts/mutation_check.py
-Exit 0 only if all 13 mutations are caught.
+Exit 0 only if all 14 mutations are caught.
 """
 from __future__ import annotations
 
@@ -420,6 +427,25 @@ def m13_single_guard_missed_by_old_checker():
         return old_passes_it and new_flags_it and new_rejects_it
 
 
+def m14_missing_binding_approved_by_old_callback():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    pl.push_review(outputs, queue)
+    kwargs = dict(secret=SECRET, queue=queue,
+                  outputs_by_id={o.output_id: o for o in outputs})
+    # The output never went through push_review in effect: clear the
+    # submission binding while its review item stays pending.
+    outputs[0].submit_body = ""
+    outputs[0].submit_version = None
+    payload = make_callback(outputs[0], "approved")
+    result = _old_handle_review_callback(
+        payload, cb.sign_payload(SECRET, payload),
+        processed_callback_ids=set(), **kwargs)
+    # New callback requires 409 with the state kept in_review; the old
+    # callback (no binding check at all) applies the approval instead.
+    return result.applied is True and outputs[0].review_status == "approved"
+
+
 def main() -> int:
     results = [
         check("M1", m1_skip_clip_script()),
@@ -435,6 +461,7 @@ def main() -> int:
         check("M11", m11_async_bypass_missed_by_old_checker()),
         check("M12", m12_submit_binding_removed()),
         check("M13", m13_single_guard_missed_by_old_checker()),
+        check("M14", m14_missing_binding_approved_by_old_callback()),
     ]
     caught = sum(results)
     print("MUTATION CHECK: %s (%d/%d caught)"

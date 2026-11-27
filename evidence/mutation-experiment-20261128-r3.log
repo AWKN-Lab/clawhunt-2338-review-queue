@@ -1,0 +1,56 @@
+Mutation experiment (iron rule 16), rework round 3, 2026-11-28
+Method: before editing, the pre-change src/callbacks.py was saved verbatim to
+~/2338-mutation-exp-r3/old/callbacks.py. After the M18 change, the whole sample
+was copied to ~/2338-mutation-exp-r3/work (rsync, excluding .git/.venv/
+.pytest_cache/.tmp-pip/__pycache__), the old callbacks.py was restored over
+src/callbacks.py, and the new M18 tests were run against the old callback:
+  .venv/bin/python -m pytest -v -k "m18" tests/
+Result: 2 failed, 1 passed, 55 deselected in 0.22s.
+Both failures are at the target assertion (assert result.status_code == 409):
+the old callback approved the missing-binding output (200, applied) instead
+of rejecting it with 409. The 1 pass is the positive control
+(test_m18_approve_snapshot_uses_submitted_binding): with the body unmodified
+the old snapshot-from-current-body coincides with the binding, so the old
+code passes it -- not a vacuous pass. The work copy was deleted afterwards
+and the full suite was re-run on the new code (58 passed).
+
+Verbatim failure list (from the experiment run):
+__________________ test_m18_approve_without_binding_rejected ___________________
+
+    def test_m18_approve_without_binding_rejected():
+        outputs = make_outputs()
+        queue = ReviewQueue()
+        push_review(outputs, queue)
+        target = outputs[0]
+        _unbind(target)
+        processed: set[str] = set()
+        payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+        signature = sign_payload(SECRET, payload)
+        result = run_callback(payload, signature, queue, outputs, processed)
+>       assert result.status_code == 409
+E       AssertionError: assert 200 == 409
+E        +  where 200 = CallbackResult(status_code=200, applied=True, message='applied').status_code
+
+tests/test_review_queue.py:446: AssertionError
+___________________ test_m18_reject_without_binding_rejected ___________________
+
+    def test_m18_reject_without_binding_rejected():
+        outputs = make_outputs()
+        queue = ReviewQueue()
+        push_review(outputs, queue)
+        target = outputs[0]
+        _unbind(target)
+        processed: set[str] = set()
+        payload = callback_payload(target, "rejected", "tone is off",
+                                   callback_id="cb-fict-001")
+        result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                              outputs, processed)
+>       assert result.status_code == 409
+E       AssertionError: assert 200 == 409
+E        +  where 200 = CallbackResult(status_code=200, applied=True, message='applied').status_code
+
+tests/test_review_queue.py:476: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_review_queue.py::test_m18_approve_without_binding_rejected
+FAILED tests/test_review_queue.py::test_m18_reject_without_binding_rejected
+================== 2 failed, 1 passed, 55 deselected in 0.22s ==================
