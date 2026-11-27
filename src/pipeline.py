@@ -34,6 +34,15 @@ class Output:
     guest_confirmed: bool = False
     review_comments: str = ""
     body: str = ""  # content as submitted for review
+    # Snapshot bound at submission for review (M12 fix, 2026-11-28
+    # rework round 2): the exact content and version that were submitted.
+    # The approval callback only approves this bound version; content or
+    # a version changed after submission is rejected (409) until the
+    # output is submitted again. The approval snapshot (approved_body /
+    # approved_version) is taken from this bound version, never from
+    # whatever the current body happens to be at callback time.
+    submit_body: str = ""
+    submit_version: int | None = None
     # Snapshot taken by the approval callback: the exact content and
     # version that were approved. Export is bound to this snapshot (M2);
     # any later edit or version bump voids it until re-approved.
@@ -65,6 +74,12 @@ def push_review(outputs: list[Output], queue: ReviewQueue) -> list[str]:
         )
         output.review_status = "in_review"
         output.review_item_id = item.item_id
+        # Bind the submitted content and version (M12): the review item
+        # refers to exactly this body at exactly this version. A later
+        # edit or version bump does not move the binding; the callback
+        # rejects it until the output is submitted again.
+        output.submit_body = output.body
+        output.submit_version = output.version
         item_ids.append(item.item_id)
     return item_ids
 
@@ -83,4 +98,8 @@ def regenerate(output: Output, queue: ReviewQueue) -> str:
     output.review_comments = ""
     output.approved_body = ""
     output.approved_version = None
+    # The old submission binding is void; push_review binds the new
+    # (regenerated) content and version when the new round is submitted.
+    output.submit_body = ""
+    output.submit_version = None
     return push_review([output], queue)[0]

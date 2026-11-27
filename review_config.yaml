@@ -18,6 +18,17 @@ export_requires:
   # Rework 2026-11-28: export is bound to the approved snapshot.
   - body == approved_body
   - version == approved_version
+  # Rework round 2 2026-11-28 (M13): the two guards above are verified
+  # separately by scripts/check_routes.py; enforcing only one of them
+  # is flagged, naming the missing guard.
+# Rework round 2 2026-11-28 (M12): submission binds content and version.
+# push_review records submit_body/submit_version; the approval callback
+# only approves that bound version (content or a version changed after
+# submission gets 409 and changes nothing; the approval snapshot is
+# taken from the binding, never from the body at callback time).
+submit_binds:
+  - body == submit_body
+  - version == submit_version
 callback_id_required: true
 # callback_id is a mandatory idempotency key (empty/missing rejected 400);
 # approved/rejected are terminal states (a different callback_id gets 409).

@@ -21,6 +21,15 @@ Idempotency and state rules (M1 fix, 2026-11-28 rework):
   (same callback_id) still returns 200 duplicate-ignored.
 - On approval the callback snapshots the approved content and version
   (approved_body / approved_version) so export can bind to it (M2).
+- Submission binding (M12 fix, 2026-11-28 rework round 2): push_review
+  binds submit_body / submit_version at submission time. A callback only
+  applies when the output's current body and version still equal that
+  binding; content or a version changed after submission is rejected
+  with 409, changes nothing, and does not consume the callback_id, so
+  the same callback can succeed once the submitted content is restored
+  or the output is submitted again. The approval snapshot is therefore
+  always the submitted version, never whatever the body happens to be
+  at callback time.
 """
 from __future__ import annotations
 
@@ -104,6 +113,23 @@ def handle_review_callback(
         return CallbackResult(
             409, False,
             "review item already in terminal state %s" % output.review_status)
+
+    # Submission binding (M12): this callback was issued for the version
+    # submitted for review. If the content or version changed after
+    # submission, the callback no longer refers to the current output:
+    # reject it (409), change nothing, and do not consume the
+    # callback_id, so the same callback can still apply once the
+    # submitted content is restored or the output is submitted again.
+    # A missing binding (submit_version None, output never submitted
+    # through push_review) skips this check.
+    if output.submit_version is not None and (
+        output.body != output.submit_body
+        or output.version != output.submit_version
+    ):
+        return CallbackResult(
+            409, False,
+            "content or version changed after submission for review "
+            "(submitted version %s)" % output.submit_version)
 
     if decision == "approved":
         output.review_status = "approved"

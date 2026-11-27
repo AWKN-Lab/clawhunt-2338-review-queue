@@ -341,6 +341,87 @@ def test_ac2_approval_snapshots_body_and_version():
     assert outputs[0].approved_version == 1
 
 
+# ---- M12 rework round 2: submission binding (submit_body/submit_version) ----
+
+def test_m12_approve_after_body_changed_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    target.body = "replaced after submission"
+    processed: set[str] = set()
+    payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                          outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert target.review_status == "in_review"
+    assert target.approved_body == ""
+    assert target.approved_version is None
+    assert queue.get(target.review_item_id).status == "pending"
+    assert len(processed) == 0
+    # The binding itself still holds the submitted content and version.
+    assert target.submit_body == "chapter v1 text"
+    assert target.submit_version == 1
+
+
+def test_m12_approve_after_version_changed_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    target.version = 2
+    processed: set[str] = set()
+    payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                          outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert target.review_status == "in_review"
+    assert target.approved_body == ""
+    assert target.approved_version is None
+    assert queue.get(target.review_item_id).status == "pending"
+    assert len(processed) == 0
+    # The binding itself still holds the submitted content and version.
+    assert target.submit_body == "chapter v1 text"
+    assert target.submit_version == 1
+
+
+def test_m12_approve_without_change_applies_submitted_version():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    payload = callback_payload(target, "approved")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue, outputs)
+    assert result.status_code == 200
+    assert result.applied is True
+    assert target.review_status == "approved"
+    assert target.approved_body == "chapter v1 text"
+    assert target.approved_version == 1
+
+
+def test_m12_rejected_callback_does_not_consume_callback_id():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    target = outputs[0]
+    processed: set[str] = set()
+    payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+    signature = sign_payload(SECRET, payload)
+    target.body = "replaced after submission"
+    result = run_callback(payload, signature, queue, outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert len(processed) == 0
+    target.body = "chapter v1 text"
+    result = run_callback(payload, signature, queue, outputs, processed)
+    assert result.status_code == 200
+    assert result.applied is True
+    assert target.review_status == "approved"
+    assert target.approved_body == "chapter v1 text"
+
+
 # ---- AC3: route inventory confirms no direct-send interface ----
 
 def test_ac3_route_inventory_passes():
@@ -450,6 +531,82 @@ def test_ac3_route_checker_passes_legal_async_export(tmp_path):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "ROUTE CHECK: PASS" in proc.stdout
+
+
+# ---- M13 rework round 2: the two export guards verified separately ----
+
+def test_m13_checker_flags_export_with_only_approved_guard(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "evil.py").write_text(
+        "def export_publish_draft(output, body):\n"
+        "    if output.review_status != \"approved\":\n"
+        "        raise ValueError(\"not approved\")\n"
+        "    return body\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "ROUTE CHECK: FAIL" in proc.stdout
+    assert "missing enforced guard(s): guest_confirmed" in proc.stdout
+
+
+def test_m13_checker_flags_export_with_only_guest_confirmed_guard(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "evil.py").write_text(
+        "def export_publish_draft(output, body):\n"
+        "    if not output.guest_confirmed:\n"
+        "        raise ValueError(\"guest not confirmed\")\n"
+        "    return body\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "ROUTE CHECK: FAIL" in proc.stdout
+    assert "missing enforced guard(s): approved" in proc.stdout
+
+
+def test_m13_checker_passes_export_with_both_guards(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "ok.py").write_text(
+        "def export_publish_draft(output, body):\n"
+        "    if output.review_status != \"approved\":\n"
+        "        raise ValueError(\"not approved\")\n"
+        "    if not output.guest_confirmed:\n"
+        "        raise ValueError(\"guest not confirmed\")\n"
+        "    return body\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ROUTE CHECK: PASS" in proc.stdout
+
+
+def test_m13_checker_flags_export_with_no_guard(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "evil.py").write_text(
+        "def export_publish_draft(output, body):\n    return body\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "ROUTE CHECK: FAIL" in proc.stdout
+    assert "missing the approved+guest_confirmed guard" in proc.stdout
 
 
 # ---- Export guard: only approved + guest-confirmed may be exported ----

@@ -26,8 +26,19 @@ M10: export binding removed (old code) -> caller-supplied text different
 M11: route checker without async coverage or enforced-guard proof (old
     code) -> an async function that mentions the guard keywords but
     awaits a direct-send call is missed, while the new checker flags it.
+M12: submission binding removed (old callback) -> content replaced (or
+    version bumped) after submission is still approved by the old
+    callback, but the new callback requires 409.
+M13: guard check uses OR over the two keywords (old code) -> an export
+    function enforcing only the approved guard passes the old check,
+    but the new checker requires both guards enforced separately.
+    (Numbering note, rework round 2, 2026-11-28: script mutations M12
+    and M13 are numbered in sequence after M11 and coincide with GPT
+    second-round items M12/M13, same subjects -- M12 submission
+    binding, M13 separate guard verification -- so no mapping table
+    is needed; earlier rounds had no such coincidence.)
 Run: python3 scripts/mutation_check.py
-Exit 0 only if all 11 mutations are caught.
+Exit 0 only if all 13 mutations are caught.
 """
 from __future__ import annotations
 
@@ -42,7 +53,7 @@ sys.path.insert(0, str(ROOT))
 import src.callbacks as cb  # noqa: E402
 import src.export as ex  # noqa: E402
 import src.pipeline as pl  # noqa: E402
-from scripts.check_routes import inventory  # noqa: E402
+from scripts.check_routes import _guard_is_enforced, inventory  # noqa: E402
 from src.review_queue import ReviewQueue  # noqa: E402
 
 SECRET = "fictional-test-secret-only"
@@ -350,6 +361,65 @@ def m11_async_bypass_missed_by_old_checker():
         return old_misses_it and new_flags_it
 
 
+def m12_submit_binding_removed():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    pl.push_review(outputs, queue)
+    kwargs = dict(secret=SECRET, queue=queue,
+                  outputs_by_id={o.output_id: o for o in outputs})
+    # Case 1: body replaced after submission, old callback still approves.
+    outputs[0].body = "replaced after submission"
+    payload = make_callback(outputs[0], "approved")
+    body_case = _old_handle_review_callback(
+        payload, cb.sign_payload(SECRET, payload),
+        processed_callback_ids=set(), **kwargs)
+    body_violated = (body_case.applied is True
+                     and outputs[0].review_status == "approved")
+    # Case 2: version bumped after submission, old callback still approves.
+    outputs[1].version = 2
+    payload2 = make_callback(outputs[1], "approved")
+    version_case = _old_handle_review_callback(
+        payload2, cb.sign_payload(SECRET, payload2),
+        processed_callback_ids=set(), **kwargs)
+    version_violated = (version_case.applied is True
+                        and outputs[1].review_status == "approved")
+    # New callback requires 409 with the state kept in_review in both
+    # cases; the old callback applies the approval instead.
+    return body_violated and version_violated
+
+
+def _old_guard_is_enforced(func_node, source):
+    """Literal pre-fix guard check (M13): OR over the two keywords, so
+    one enforced guard counts as both."""
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.If):
+            test_src = ast.get_source_segment(source, node.test) or ""
+            if "approved" in test_src or "guest_confirmed" in test_src:
+                if any(isinstance(n, ast.Raise) for n in ast.walk(node)):
+                    return True
+    return False
+
+
+def m13_single_guard_missed_by_old_checker():
+    with tempfile.TemporaryDirectory() as tmp:
+        src_dir = Path(tmp) / "src"
+        src_dir.mkdir()
+        code = (
+            "def export_publish_draft(output, body):\n"
+            "    if output.review_status != \"approved\":\n"
+            "        raise ValueError(\"not approved\")\n"
+            "    return body\n")
+        (src_dir / "evil.py").write_text(code, encoding="utf-8")
+        _, new_problems = inventory(src_dir)
+        tree = ast.parse(code)
+        func = next(n for n in ast.walk(tree)
+                    if isinstance(n, ast.FunctionDef))
+        old_passes_it = _old_guard_is_enforced(func, code)
+        new_flags_it = len(new_problems) > 0
+        new_rejects_it = not _guard_is_enforced(func, code)
+        return old_passes_it and new_flags_it and new_rejects_it
+
+
 def main() -> int:
     results = [
         check("M1", m1_skip_clip_script()),
@@ -363,6 +433,8 @@ def main() -> int:
         check("M9", m9_terminal_state_rewritten()),
         check("M10", m10_export_body_not_bound()),
         check("M11", m11_async_bypass_missed_by_old_checker()),
+        check("M12", m12_submit_binding_removed()),
+        check("M13", m13_single_guard_missed_by_old_checker()),
     ]
     caught = sum(results)
     print("MUTATION CHECK: %s (%d/%d caught)"

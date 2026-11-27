@@ -21,6 +21,12 @@ the keywords in a comment, a string, or an assignment -- or that checks
 them and then sends anyway -- is flagged. Async functions are inventoried
 exactly like sync ones.
 
+The two guards are verified separately (M13 fix, 2026-11-28 rework
+round 2): the approved guard and the guest_confirmed guard each need
+their own enforced conditional raise. A function that enforces only
+one of them is flagged, naming the missing guard; the old OR check
+(one keyword plus any raise counted as both) is gone.
+
 Disclosure: the sample callback is a pure-function simulation; there is
 no real HTTP route in this repository. Production mounts
 handle_review_callback at POST /api/ip/review-callbacks.
@@ -41,20 +47,44 @@ ALLOWLISTED_EXPORT = "export_publish_draft"
 HTTP_MODULES = ("requests", "httpx", "urllib")
 
 
+# The two export guards, verified separately (M13): the approved guard
+# (only review_status == approved may be exported) and the
+# guest_confirmed guard (only a guest-confirmed output may be exported).
+GUARD_KEYWORDS = ("approved", "guest_confirmed")
+
+
+def _missing_guards(func_node: ast.AST, source: str) -> list[str]:
+    """Guard keywords with no enforced conditional raise of their own.
+
+    Each guard counts as enforced only when an `if` whose test mentions
+    that guard's keyword raises inside its body. Returns the list of
+    guard keywords that are missing enforcement (empty when both hold).
+    """
+    missing: list[str] = []
+    for keyword in GUARD_KEYWORDS:
+        enforced = False
+        for node in ast.walk(func_node):
+            if isinstance(node, ast.If):
+                test_src = ast.get_source_segment(source, node.test) or ""
+                if keyword in test_src:
+                    if any(isinstance(n, ast.Raise) for n in ast.walk(node)):
+                        enforced = True
+                        break
+        if not enforced:
+            missing.append(keyword)
+    return missing
+
+
 def _guard_is_enforced(func_node: ast.AST, source: str) -> bool:
-    """True only if an if-test on approved/guest_confirmed raises.
+    """True only if both guards are enforced, each on its own.
 
     The test expression must mention the guard and the if body must
     contain a raise: keywords in a comment, a string literal, or a plain
     assignment do not count, and neither does a check that never raises.
+    One enforced guard never stands in for the other (M13): a function
+    enforcing only approved, or only guest_confirmed, returns False.
     """
-    for node in ast.walk(func_node):
-        if isinstance(node, ast.If):
-            test_src = ast.get_source_segment(source, node.test) or ""
-            if "approved" in test_src or "guest_confirmed" in test_src:
-                if any(isinstance(n, ast.Raise) for n in ast.walk(node)):
-                    return True
-    return False
+    return not _missing_guards(func_node, source)
 
 
 def _direct_send_calls(func_node: ast.AST) -> list[str]:
@@ -86,16 +116,18 @@ def inventory(src_dir: Path) -> tuple[list[str], list[str]]:
                 functions.append("%s:%s%s" % (path.relative_to(src_dir.parent), kind, node.name))
                 if node.name == ALLOWLISTED_EXPORT:
                     body = ast.get_source_segment(source, node) or ""
-                    if "approved" not in body or "guest_confirmed" not in body:
+                    missing = _missing_guards(node, source)
+                    if missing and "approved" not in body \
+                            and "guest_confirmed" not in body:
                         problems.append(
                             "%s: %s is missing the approved+guest_confirmed guard"
                             % (path.name, node.name)
                         )
-                    elif not _guard_is_enforced(node, source):
+                    elif missing:
                         problems.append(
                             "%s: %s mentions the guard keywords but never "
-                            "enforces them (no conditional raise)"
-                            % (path.name, node.name)
+                            "enforces them (missing enforced guard(s): %s)"
+                            % (path.name, node.name, ", ".join(missing))
                         )
                     for callee in _direct_send_calls(node):
                         problems.append(

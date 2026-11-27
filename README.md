@@ -25,8 +25,8 @@ review.
 - scripts/check_routes.py: route inventory check (acceptance criterion 3),
   covers sync and async functions and requires the export guard to be an
   actually enforced conditional raise, not mere guard keywords
-- scripts/mutation_check.py: mutation self-proof (11 mutations, all must be caught)
-- tests/test_review_queue.py: test suite (47 tests, including the 3 platform
+- scripts/mutation_check.py: mutation self-proof (13 mutations, all must be caught)
+- tests/test_review_queue.py: test suite (55 tests, including the 3 platform
   acceptance criteria)
 - review_config.yaml: review level, output types, callback path, export guard
 - data/output_types.md: the four output types and what each review item carries
@@ -45,8 +45,8 @@ pytest.
 Direct runs:
 
 ```bash
-python3 -m pytest -q tests/                 # test suite (47 tests)
-python3 scripts/mutation_check.py           # mutation self-proof (11 mutations)
+python3 -m pytest -q tests/                 # test suite (55 tests)
+python3 scripts/mutation_check.py           # mutation self-proof (13 mutations)
 python3 scripts/check_routes.py             # route inventory check
 ```
 
@@ -72,6 +72,19 @@ python3 scripts/check_routes.py             # route inventory check
    test_ac2_duplicate_callback_after_terminal_still_duplicate. Approval
    snapshots the approved content and version, see
    test_ac2_approval_snapshots_body_and_version.
+   Rework round 2 2026-11-28 (M12): submission binds content and
+   version. push_review records submit_body / submit_version at
+   submission time; the approval callback only approves that bound
+   version, see test_m12_approve_without_change_applies_submitted_version.
+   Content replaced or a version bumped after submission gets 409 and
+   changes nothing, see
+   test_m12_approve_after_body_changed_rejected,
+   test_m12_approve_after_version_changed_rejected; the rejected
+   callback does not consume the callback_id, so the same callback can
+   still apply once the submitted content is restored, see
+   test_m12_rejected_callback_does_not_consume_callback_id. The
+   approval snapshot is therefore always the submitted version, never
+   whatever the body happens to be at callback time.
 3. Route inventory check confirms no interface sends outputs externally
    without review: see test_ac3_route_inventory_passes,
    test_ac3_route_checker_flags_planted_direct_send,
@@ -84,6 +97,15 @@ python3 scripts/check_routes.py             # route inventory check
    test_ac3_route_checker_flags_async_direct_send_name, and a legal async
    export with a real guard passes, see
    test_ac3_route_checker_passes_legal_async_export.
+   Rework round 2 2026-11-28 (M13): the two export guards are verified
+   separately. The approved guard and the guest_confirmed guard each
+   need their own enforced conditional raise; enforcing only one is
+   flagged and the missing guard is named, see
+   test_m13_checker_flags_export_with_only_approved_guard,
+   test_m13_checker_flags_export_with_only_guest_confirmed_guard;
+   both guards enforced passes, see
+   test_m13_checker_passes_export_with_both_guards, and neither guard
+   is flagged, see test_m13_checker_flags_export_with_no_guard.
 
 Export binding (rework 2026-11-28): export_publish_draft only exports the
 approved snapshot's body and version; a caller body, a post-approval edit,
@@ -106,6 +128,11 @@ test_export_rejects_approved_without_snapshot.
 - Callback_id is a mandatory idempotency key; approved/rejected are
   terminal states. Export is bound to the approved snapshot: only the
   approved body at the approved version can be exported.
+- Submission binds content and version (rework round 2, M12): only the
+  version submitted for review can be approved; content or a version
+  changed after submission is rejected with 409. A tampered output is
+  fixed by restoring the submitted content or by submitting it again
+  (regenerate after rejection starts a new round and rebinds).
 - Adoption rate is approved / total per output type; a type with no
   outputs scores 0.0.
 - All data is fictional test data. No real personal information, company

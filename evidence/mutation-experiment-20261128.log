@@ -1,24 +1,144 @@
-MUTATION EXPERIMENT (old code + new tests), 2026-11-28 rework r28
-base: pre-fix code restored from 2026-11-28 r1 files (callbacks.py, export.py, check_routes.py as read before rework)
-method: swap the three pre-fix files in, run the 14 new M1-M3 tests, restore the fixed files, re-run the full suite.
----
-tests/test_review_queue.py:521: Failed
+# Mutation experiment, rework round 2 (2026-11-28, GPT M12/M13)
+# Old code: the r1 files src/callbacks.py, src/pipeline.py, scripts/check_routes.py
+#   (exact copies taken before the r2 edits; they are the files pushed as remote HEAD
+#   d99449fec43e1d7ab767823acaecce3b514968f0, verified blob-for-blob before editing).
+# New tests: 8 tests, test_m12_* (4) + test_m13_* (4) in tests/test_review_queue.py.
+# Method: full copy of the repo at ~/2338-mutation-exp-r2/work with the three old
+#   files restored, then: <venv python> -m pytest -v -k "m12 or m13" tests/
+# Result: 5 failed, 3 passed, 47 deselected.
+# Failed at the target assertions:
+#   - 3x M12: assert result.status_code == 409 (old callback approves content
+#     replaced / version bumped after submission instead of rejecting).
+#   - 2x M13: assert "missing enforced guard(s): ..." in proc.stdout (old OR
+#     checker reports only the generic missing-guard message).
+# Passed, old behaviour identical on these paths (expected, not vacuous passes):
+#   - test_m12_approve_without_change_applies_submitted_version
+#   - test_m13_checker_passes_export_with_both_guards
+#   - test_m13_checker_flags_export_with_no_guard
+# Conclusion: the 5 new behavioural assertions fail on old code at their target
+# assertions, so the new tests are not vacuous. Normal code restored after the run.
+#
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/hatch/workspace/goals/20/hidden_files/bid-optimize-20261127/2338-build/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/hatch/2338-mutation-exp-r2/work
+collecting ... collected 55 items / 47 deselected / 8 selected
+
+tests/test_review_queue.py::test_m12_approve_after_body_changed_rejected FAILED [ 12%]
+tests/test_review_queue.py::test_m12_approve_after_version_changed_rejected FAILED [ 25%]
+tests/test_review_queue.py::test_m12_approve_without_change_applies_submitted_version PASSED [ 37%]
+tests/test_review_queue.py::test_m12_rejected_callback_does_not_consume_callback_id FAILED [ 50%]
+tests/test_review_queue.py::test_m13_checker_flags_export_with_only_approved_guard FAILED [ 62%]
+tests/test_review_queue.py::test_m13_checker_flags_export_with_only_guest_confirmed_guard FAILED [ 75%]
+tests/test_review_queue.py::test_m13_checker_passes_export_with_both_guards PASSED [ 87%]
+tests/test_review_queue.py::test_m13_checker_flags_export_with_no_guard PASSED [100%]
+
+=================================== FAILURES ===================================
+_________________ test_m12_approve_after_body_changed_rejected _________________
+
+    def test_m12_approve_after_body_changed_rejected():
+        outputs = make_outputs()
+        queue = ReviewQueue()
+        push_review(outputs, queue)
+        target = outputs[0]
+        target.body = "replaced after submission"
+        processed: set[str] = set()
+        payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+        result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                              outputs, processed)
+>       assert result.status_code == 409
+E       AssertionError: assert 200 == 409
+E        +  where 200 = CallbackResult(status_code=200, applied=True, message='applied').status_code
+
+tests/test_review_queue.py:356: AssertionError
+_______________ test_m12_approve_after_version_changed_rejected ________________
+
+    def test_m12_approve_after_version_changed_rejected():
+        outputs = make_outputs()
+        queue = ReviewQueue()
+        push_review(outputs, queue)
+        target = outputs[0]
+        target.version = 2
+        processed: set[str] = set()
+        payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+        result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                              outputs, processed)
+>       assert result.status_code == 409
+E       AssertionError: assert 200 == 409
+E        +  where 200 = CallbackResult(status_code=200, applied=True, message='applied').status_code
+
+tests/test_review_queue.py:378: AssertionError
+___________ test_m12_rejected_callback_does_not_consume_callback_id ____________
+
+    def test_m12_rejected_callback_does_not_consume_callback_id():
+        outputs = make_outputs()
+        queue = ReviewQueue()
+        push_review(outputs, queue)
+        target = outputs[0]
+        processed: set[str] = set()
+        payload = callback_payload(target, "approved", callback_id="cb-fict-001")
+        signature = sign_payload(SECRET, payload)
+        target.body = "replaced after submission"
+        result = run_callback(payload, signature, queue, outputs, processed)
+>       assert result.status_code == 409
+E       AssertionError: assert 200 == 409
+E        +  where 200 = CallbackResult(status_code=200, applied=True, message='applied').status_code
+
+tests/test_review_queue.py:414: AssertionError
+____________ test_m13_checker_flags_export_with_only_approved_guard ____________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-11/test_m13_checker_flags_export_0')
+
+    def test_m13_checker_flags_export_with_only_approved_guard(tmp_path):
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        (src_dir / "evil.py").write_text(
+            "def export_publish_draft(output, body):\n"
+            "    if output.review_status != \"approved\":\n"
+            "        raise ValueError(\"not approved\")\n"
+            "    return body\n",
+            encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+             str(src_dir)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert proc.returncode == 1
+        assert "ROUTE CHECK: FAIL" in proc.stdout
+>       assert "missing enforced guard(s): guest_confirmed" in proc.stdout
+E       AssertionError: assert 'missing enforced guard(s): guest_confirmed' in 'ROUTE INVENTORY: 1 functions\n  - src/evil.py:export_publish_draft\nROUTE CHECK: FAIL (1 problem(s))\n  ! evil.py: export_publish_draft is missing the approved+guest_confirmed guard\n'
+E        +  where 'ROUTE INVENTORY: 1 functions\n  - src/evil.py:export_publish_draft\nROUTE CHECK: FAIL (1 problem(s))\n  ! evil.py: export_publish_draft is missing the approved+guest_confirmed guard\n' = CompletedProcess(args=['/home/hatch/workspace/goals/20/hidden_files/bid-optimize-20261127/2338-build/.venv/bin/python', '/home/hatch/2338-mutation-exp-r2/work/scripts/check_routes.py', '/tmp/pytest-of-root/pytest-11/test_m13_checker_flags_export_0/src'], returncode=1, stdout='ROUTE INVENTORY: 1 functions\n  - src/evil.py:export_publish_draft\nROUTE CHECK: FAIL (1 problem(s))\n  ! evil.py: export_publish_draft is missing the approved+guest_confirmed guard\n', stderr='').stdout
+
+tests/test_review_queue.py:554: AssertionError
+________ test_m13_checker_flags_export_with_only_guest_confirmed_guard _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-11/test_m13_checker_flags_export_1')
+
+    def test_m13_checker_flags_export_with_only_guest_confirmed_guard(tmp_path):
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        (src_dir / "evil.py").write_text(
+            "def export_publish_draft(output, body):\n"
+            "    if not output.guest_confirmed:\n"
+            "        raise ValueError(\"guest not confirmed\")\n"
+            "    return body\n",
+            encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+             str(src_dir)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert proc.returncode == 1
+        assert "ROUTE CHECK: FAIL" in proc.stdout
+>       assert "missing enforced guard(s): approved" in proc.stdout
+E       AssertionError: assert 'missing enforced guard(s): approved' in 'ROUTE INVENTORY: 1 functions\n  - src/evil.py:export_publish_draft\nROUTE CHECK: FAIL (1 problem(s))\n  ! evil.py: export_publish_draft is missing the approved+guest_confirmed guard\n'
+E        +  where 'ROUTE INVENTORY: 1 functions\n  - src/evil.py:export_publish_draft\nROUTE CHECK: FAIL (1 problem(s))\n  ! evil.py: export_publish_draft is missing the approved+guest_confirmed guard\n' = CompletedProcess(args=['/home/hatch/workspace/goals/20/hidden_files/bid-optimize-20261127/2338-build/.venv/bin/python', '/home/hatch/2338-mutation-exp-r2/work/scripts/check_routes.py', '/tmp/pytest-of-root/pytest-11/test_m13_checker_flags_export_1/src'], returncode=1, stdout='ROUTE INVENTORY: 1 functions\n  - src/evil.py:export_publish_draft\nROUTE CHECK: FAIL (1 problem(s))\n  ! evil.py: export_publish_draft is missing the approved+guest_confirmed guard\n', stderr='').stdout
+
+tests/test_review_queue.py:573: AssertionError
 =========================== short test summary info ============================
-FAILED tests/test_review_queue.py::test_ac2_empty_callback_id_rejected - Asse...
-FAILED tests/test_review_queue.py::test_ac2_missing_callback_id_rejected - As...
-FAILED tests/test_review_queue.py::test_ac2_whitespace_callback_id_rejected
-FAILED tests/test_review_queue.py::test_ac2_new_callback_after_approved_terminal_rejected
-FAILED tests/test_review_queue.py::test_ac2_new_callback_after_rejected_terminal_rejected
-FAILED tests/test_review_queue.py::test_ac2_approval_snapshots_body_and_version
-FAILED tests/test_review_queue.py::test_ac3_route_checker_flags_guard_keywords_without_enforcement
-FAILED tests/test_review_queue.py::test_ac3_route_checker_flags_async_bypass_with_guard_keywords
-FAILED tests/test_review_queue.py::test_ac3_route_checker_flags_async_direct_send_name
-FAILED tests/test_review_queue.py::test_export_rejects_caller_body_different_from_approved
-FAILED tests/test_review_queue.py::test_export_rejects_content_changed_after_approval
-FAILED tests/test_review_queue.py::test_export_rejects_version_changed_after_approval
-FAILED tests/test_review_queue.py::test_export_rejects_approved_without_snapshot
-================= 13 failed, 1 passed, 33 deselected in 0.49s ==================
----
-restore: fixed files copied back from /tmp/2338-r28-new
-...............................................                          [100%]
-47 passed in 0.52s
+FAILED tests/test_review_queue.py::test_m12_approve_after_body_changed_rejected
+FAILED tests/test_review_queue.py::test_m12_approve_after_version_changed_rejected
+FAILED tests/test_review_queue.py::test_m12_rejected_callback_does_not_consume_callback_id
+FAILED tests/test_review_queue.py::test_m13_checker_flags_export_with_only_approved_guard
+FAILED tests/test_review_queue.py::test_m13_checker_flags_export_with_only_guest_confirmed_guard
+================== 5 failed, 3 passed, 47 deselected in 0.52s ==================
