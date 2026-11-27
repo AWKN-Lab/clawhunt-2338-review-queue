@@ -1,0 +1,11 @@
+MUTATION EXPERIMENT (old code + new test), 2026-11-28
+base commit (exact SHA): 8ffc4ffa3d8db7813155cd2dc696993126524f8c
+mutation: src/callbacks.py handle_review_callback signature gate replaced with
+  "if not True:  # MUTATED: signature check bypassed (old code)"
+new tests run: test_ac2_bad_signature_returns_401,
+  test_ac2_tampered_payload_returns_401
+result: 2 failed, both at the target assertion
+  "assert result.status_code == 401" (test_review_queue.py:155)
+  (bad signature was accepted instead of returning 401)
+restore: cp /tmp/callbacks.py.orig src/callbacks.py; git status clean
+regression after restore: 32 passed

@@ -1,0 +1,17 @@
+# Review queue sample configuration (S5-IP-026)
+
+review_level: L1
+output_types:
+  - chapter
+  - program_intro
+  - golden_quotes
+  - clip_script
+callback_path: /api/ip/review-callbacks
+signature_header: X-Review-Signature
+signature_algorithm: HMAC-SHA256
+secret_env_var: REVIEW_CALLBACK_SECRET
+# The signing secret is read only from the environment variable above.
+# It is never written to a file, never logged, never committed.
+export_requires:
+  - review_status == approved
+  - guest_confirmed == true

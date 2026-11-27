@@ -1,0 +1,16 @@
+ROUTE INVENTORY: 14 functions
+  - src/adoption.py:adoption_rate
+  - src/adoption.py:adoption_rates
+  - src/callbacks.py:load_secret_from_env
+  - src/callbacks.py:sign_payload
+  - src/callbacks.py:verify_signature
+  - src/callbacks.py:handle_review_callback
+  - src/export.py:export_publish_draft
+  - src/pipeline.py:push_review
+  - src/pipeline.py:regenerate
+  - src/review_queue.py:__init__
+  - src/review_queue.py:create_item
+  - src/review_queue.py:get
+  - src/review_queue.py:list_by_project
+  - src/review_queue.py:count
+ROUTE CHECK: PASS (no direct-send interface without review)
