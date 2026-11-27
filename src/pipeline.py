@@ -33,6 +33,12 @@ class Output:
     review_item_id: str | None = None
     guest_confirmed: bool = False
     review_comments: str = ""
+    body: str = ""  # content as submitted for review
+    # Snapshot taken by the approval callback: the exact content and
+    # version that were approved. Export is bound to this snapshot (M2);
+    # any later edit or version bump voids it until re-approved.
+    approved_body: str = ""
+    approved_version: int | None = None
 
 
 def push_review(outputs: list[Output], queue: ReviewQueue) -> list[str]:
@@ -75,4 +81,6 @@ def regenerate(output: Output, queue: ReviewQueue) -> str:
     output.review_status = "draft"
     output.review_item_id = None
     output.review_comments = ""
+    output.approved_body = ""
+    output.approved_version = None
     return push_review([output], queue)[0]

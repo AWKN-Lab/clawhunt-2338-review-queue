@@ -15,3 +15,11 @@ secret_env_var: REVIEW_CALLBACK_SECRET
 export_requires:
   - review_status == approved
   - guest_confirmed == true
+  # Rework 2026-11-28: export is bound to the approved snapshot.
+  - body == approved_body
+  - version == approved_version
+callback_id_required: true
+# callback_id is a mandatory idempotency key (empty/missing rejected 400);
+# approved/rejected are terminal states (a different callback_id gets 409).
+# The sample callback is a pure-function simulation; no real HTTP route
+# exists in this repository yet.

@@ -40,10 +40,14 @@ PROJECT = "proj-fict-001"
 
 def make_outputs(project=PROJECT):
     return [
-        Output("out-fict-chapter", project, "chapter", 1, 2, "prompt-v3"),
-        Output("out-fict-intro", project, "program_intro", 1, 0, "prompt-v3"),
-        Output("out-fict-quotes", project, "golden_quotes", 2, 1, "prompt-v4"),
-        Output("out-fict-clip", project, "clip_script", 1, 3, "prompt-v3"),
+        Output("out-fict-chapter", project, "chapter", 1, 2, "prompt-v3",
+               body="chapter v1 text"),
+        Output("out-fict-intro", project, "program_intro", 1, 0, "prompt-v3",
+               body="intro v1 text"),
+        Output("out-fict-quotes", project, "golden_quotes", 2, 1, "prompt-v4",
+               body="quotes v2 text"),
+        Output("out-fict-clip", project, "clip_script", 1, 3, "prompt-v3",
+               body="clip v1 text"),
     ]
 
 
@@ -233,6 +237,110 @@ def test_ac2_regenerate_only_from_rejected():
         regenerate(outputs[0], queue)
 
 
+# ---- M1 rework: mandatory idempotency key + terminal-state guard ----
+
+def test_ac2_empty_callback_id_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    payload = callback_payload(outputs[0], "approved", callback_id="")
+    processed: set[str] = set()
+    result = run_callback(payload, sign_payload(SECRET, payload), queue,
+                          outputs, processed)
+    assert result.status_code == 400
+    assert result.applied is False
+    assert outputs[0].review_status == "in_review"
+    assert len(processed) == 0
+
+
+def test_ac2_missing_callback_id_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    payload = callback_payload(outputs[0], "approved")
+    del payload["callback_id"]
+    result = run_callback(payload, sign_payload(SECRET, payload), queue, outputs)
+    assert result.status_code == 400
+    assert result.applied is False
+    assert outputs[0].review_status == "in_review"
+
+
+def test_ac2_whitespace_callback_id_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    payload = callback_payload(outputs[0], "approved", callback_id="   ")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue, outputs)
+    assert result.status_code == 400
+    assert result.applied is False
+    assert outputs[0].review_status == "in_review"
+
+
+def test_ac2_new_callback_after_approved_terminal_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    processed: set[str] = set()
+    first = callback_payload(outputs[0], "approved", callback_id="cb-fict-001")
+    result = run_callback(first, sign_payload(SECRET, first), queue, outputs,
+                          processed)
+    assert result.applied is True
+    assert outputs[0].review_status == "approved"
+    second = callback_payload(outputs[0], "rejected", "changed mind",
+                              callback_id="cb-fict-002")
+    result = run_callback(second, sign_payload(SECRET, second), queue,
+                          outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert outputs[0].review_status == "approved"
+    assert outputs[0].review_comments == ""
+
+
+def test_ac2_new_callback_after_rejected_terminal_rejected():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    processed: set[str] = set()
+    first = callback_payload(outputs[0], "rejected", "tone is off",
+                             callback_id="cb-fict-001")
+    result = run_callback(first, sign_payload(SECRET, first), queue, outputs,
+                          processed)
+    assert result.applied is True
+    second = callback_payload(outputs[0], "approved", callback_id="cb-fict-002")
+    result = run_callback(second, sign_payload(SECRET, second), queue,
+                          outputs, processed)
+    assert result.status_code == 409
+    assert result.applied is False
+    assert outputs[0].review_status == "rejected"
+    assert outputs[0].review_comments == "tone is off"
+
+
+def test_ac2_duplicate_callback_after_terminal_still_duplicate():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    processed: set[str] = set()
+    payload = callback_payload(outputs[0], "approved", callback_id="cb-fict-001")
+    signature = sign_payload(SECRET, payload)
+    first = run_callback(payload, signature, queue, outputs, processed)
+    assert first.applied is True
+    replay = run_callback(payload, signature, queue, outputs, processed)
+    assert replay.status_code == 200
+    assert replay.applied is False
+    assert outputs[0].review_status == "approved"
+
+
+def test_ac2_approval_snapshots_body_and_version():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    push_review(outputs, queue)
+    payload = callback_payload(outputs[0], "approved")
+    result = run_callback(payload, sign_payload(SECRET, payload), queue, outputs)
+    assert result.applied is True
+    assert outputs[0].approved_body == "chapter v1 text"
+    assert outputs[0].approved_version == 1
+
+
 # ---- AC3: route inventory confirms no direct-send interface ----
 
 def test_ac3_route_inventory_passes():
@@ -275,6 +383,75 @@ def test_ac3_route_checker_flags_missing_export_guard(tmp_path):
     assert "missing the approved+guest_confirmed guard" in proc.stdout
 
 
+def test_ac3_route_checker_flags_guard_keywords_without_enforcement(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "evil.py").write_text(
+        "def export_publish_draft(output, body):\n"
+        "    note = \"approved and guest_confirmed checked\"\n"
+        "    return body\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "never enforces them" in proc.stdout
+
+
+def test_ac3_route_checker_flags_async_bypass_with_guard_keywords(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "evil.py").write_text(
+        "async def fast_export(output, body):\n"
+        "    # approved guest_confirmed guard checked upstream\n"
+        "    await send_external(body)\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "ROUTE CHECK: FAIL" in proc.stdout
+    assert "direct-send call send_external" in proc.stdout
+
+
+def test_ac3_route_checker_flags_async_direct_send_name(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "evil.py").write_text(
+        "async def send_output_externally(output):\n"
+        "    return output\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "ROUTE CHECK: FAIL" in proc.stdout
+
+
+def test_ac3_route_checker_passes_legal_async_export(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "ok.py").write_text(
+        "async def export_publish_draft(output, body):\n"
+        "    if output.review_status != \"approved\" or not output.guest_confirmed:\n"
+        "        raise ValueError(\"export blocked\")\n"
+        "    return body\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_routes.py"),
+         str(src_dir)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ROUTE CHECK: PASS" in proc.stdout
+
+
 # ---- Export guard: only approved + guest-confirmed may be exported ----
 
 @pytest.mark.parametrize("status,confirmed", [
@@ -292,12 +469,57 @@ def test_export_blocked_unless_approved_and_confirmed(status, confirmed):
 
 
 def test_export_allowed_when_approved_and_confirmed():
-    output = Output("out-fict-x", PROJECT, "chapter", 1, 0, "prompt-v3")
+    output = Output("out-fict-x", PROJECT, "chapter", 1, 0, "prompt-v3",
+                    body="publish body")
     output.review_status = "approved"
     output.guest_confirmed = True
+    output.approved_body = "publish body"
+    output.approved_version = 1
     draft = export_publish_draft(output, "publish body")
     assert draft.output_id == "out-fict-x"
     assert draft.body == "publish body"
+    assert draft.version == 1
+
+
+def _approved_output(body="approved text", version=1):
+    output = Output("out-fict-x", PROJECT, "chapter", version, 0, "prompt-v3",
+                    body=body)
+    output.review_status = "approved"
+    output.guest_confirmed = True
+    output.approved_body = body
+    output.approved_version = version
+    return output
+
+
+def test_export_rejects_caller_body_different_from_approved():
+    output = _approved_output()
+    with pytest.raises(ExportBlockedError, match="differs from approved"):
+        export_publish_draft(output, "tampered text")
+
+
+def test_export_rejects_content_changed_after_approval():
+    output = _approved_output()
+    output.body = "edited after approval"
+    with pytest.raises(ExportBlockedError, match="changed after approval"):
+        export_publish_draft(output, "approved text")
+    with pytest.raises(ExportBlockedError, match="changed after approval"):
+        export_publish_draft(output, "edited after approval")
+
+
+def test_export_rejects_version_changed_after_approval():
+    output = _approved_output(version=1)
+    output.version = 2
+    with pytest.raises(ExportBlockedError, match="version changed"):
+        export_publish_draft(output, "approved text")
+
+
+def test_export_rejects_approved_without_snapshot():
+    output = Output("out-fict-x", PROJECT, "chapter", 1, 0, "prompt-v3",
+                    body="publish body")
+    output.review_status = "approved"
+    output.guest_confirmed = True
+    with pytest.raises(ExportBlockedError, match="no approved snapshot"):
+        export_publish_draft(output, "publish body")
 
 
 # ---- Adoption rates ----

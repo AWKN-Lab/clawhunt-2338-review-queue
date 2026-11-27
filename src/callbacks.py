@@ -4,8 +4,23 @@ POST /api/ip/review-callbacks behaviour, as a pure function so the tests
 run without a web server: verify the HMAC signature, write the review
 result back to the output, and ignore duplicate callbacks (idempotent).
 
+This is a pure-function simulation of the callback: there is no real HTTP
+route in this sample. Production mounts handle_review_callback at
+POST /api/ip/review-callbacks; the interface shape is unchanged.
+
 The signing secret is read only from the environment variable
 REVIEW_CALLBACK_SECRET; it is never logged and never stored in a file.
+
+Idempotency and state rules (M1 fix, 2026-11-28 rework):
+- callback_id is a mandatory idempotency key: an empty, missing or
+  whitespace-only callback_id is rejected with 400 and changes nothing.
+- A callback_id seen before is a replay: 200, applied False, no change.
+- approved / rejected are terminal states: once an output is in a
+  terminal state, a callback with a *different* callback_id is rejected
+  with 409 and changes nothing. Only a replay of the original callback
+  (same callback_id) still returns 200 duplicate-ignored.
+- On approval the callback snapshots the approved content and version
+  (approved_body / approved_version) so export can bind to it (M2).
 """
 from __future__ import annotations
 
@@ -19,11 +34,13 @@ from src.pipeline import Output
 from src.review_queue import ReviewQueue
 
 SECRET_ENV_VAR = "REVIEW_CALLBACK_SECRET"
+TERMINAL_STATUSES = ("approved", "rejected")
 
 
 @dataclass
 class CallbackResult:
-    status_code: int  # 200 ok | 400 bad decision | 401 bad signature | 404 unknown item
+    status_code: int  # 200 ok | 400 bad request | 401 bad signature
+                      # 404 unknown item | 409 terminal state conflict
     applied: bool  # True only when this callback changed state
     message: str
 
@@ -63,7 +80,11 @@ def handle_review_callback(
         return CallbackResult(401, False, "bad signature")
 
     callback_id = payload.get("callback_id", "")
-    if callback_id and callback_id in processed_callback_ids:
+    if not isinstance(callback_id, str) or not callback_id.strip():
+        return CallbackResult(
+            400, False, "callback_id is required (idempotency key)")
+
+    if callback_id in processed_callback_ids:
         return CallbackResult(200, False, "duplicate callback ignored")
 
     decision = payload.get("decision")
@@ -79,14 +100,23 @@ def handle_review_callback(
     if output is None or output.review_item_id != review_item_id:
         return CallbackResult(404, False, "output does not match review item")
 
+    if output.review_status in TERMINAL_STATUSES or item.status in TERMINAL_STATUSES:
+        return CallbackResult(
+            409, False,
+            "review item already in terminal state %s" % output.review_status)
+
     if decision == "approved":
         output.review_status = "approved"
         item.status = "approved"
+        # Snapshot the exact content and version that were approved.
+        output.approved_body = output.body
+        output.approved_version = output.version
     else:
         output.review_status = "rejected"
         output.review_comments = payload.get("comments", "")
         item.status = "rejected"
+        output.approved_body = ""
+        output.approved_version = None
 
-    if callback_id:
-        processed_callback_ids.add(callback_id)
+    processed_callback_ids.add(callback_id)
     return CallbackResult(200, True, "applied")

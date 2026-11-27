@@ -8,18 +8,30 @@ passes the scenario.
 M1: push_review skips the clip_script type -> AC1 (4 items, one per type)
     must fail.
 M2: HMAC verification bypassed -> AC2 (bad signature returns 401) must fail.
-M3: idempotency store disabled -> AC2 (duplicate callback changes nothing)
-    must fail.
+M3: idempotency store disabled -> a replay of the same callback_id must
+    still return 200 duplicate-ignored; without the store the replay is
+    misread as a new callback on a terminal state (409) and the
+    idempotency contract is broken.
 M4: push_review never moves status to in_review -> AC1 (in_review) must fail.
 M5: export guard removed -> a draft output exports, must fail.
 M6: rejected comments dropped -> rejected output keeps no comments, must fail.
 M7: route checker allowlists everything -> planted direct-send function is
     not flagged, must fail (the real checker does flag it).
+M8: mandatory callback_id removed (old code) -> an empty callback_id is
+    applied, but the new test requires 400.
+M9: terminal-state guard removed (old code) -> a second callback with a
+    different callback_id rewrites an approved/rejected output.
+M10: export binding removed (old code) -> caller-supplied text different
+    from the approved content is exported as the publish draft.
+M11: route checker without async coverage or enforced-guard proof (old
+    code) -> an async function that mentions the guard keywords but
+    awaits a direct-send call is missed, while the new checker flags it.
 Run: python3 scripts/mutation_check.py
-Exit 0 only if all 7 mutations are caught.
+Exit 0 only if all 11 mutations are caught.
 """
 from __future__ import annotations
 
+import ast
 import sys
 import tempfile
 from pathlib import Path
@@ -110,10 +122,13 @@ def m3_idempotency_disabled():
                   outputs_by_id={o.output_id: o for o in outputs})
     first = cb.handle_review_callback(payload, sig,
                                       processed_callback_ids=set(), **kwargs)
-    # Bug: the processed set is thrown away between calls.
+    # Bug: the processed set is thrown away between calls, so the replay
+    # cannot be recognised as the same callback_id. With the store the
+    # replay returns 200 duplicate-ignored; without it the replay is
+    # misread as a new callback on a terminal state (409).
     second = cb.handle_review_callback(payload, sig,
                                        processed_callback_ids=set(), **kwargs)
-    return first.applied and second.applied
+    return first.applied and (second.status_code != 200 or second.applied)
 
 
 def m4_status_stays_draft():
@@ -202,6 +217,139 @@ def m7_route_check_allowlisted():
         return real_checker_flags_it and buggy_misses_it
 
 
+def _old_handle_review_callback(payload, signature, *, secret, queue,
+                                outputs_by_id, processed_callback_ids):
+    """Literal pre-fix callback logic: empty callback_id allowed, no
+    terminal-state guard. Used by M8/M9 to show the new tests fail on it."""
+    if not cb.verify_signature(secret, payload, signature):
+        return cb.CallbackResult(401, False, "bad signature")
+    callback_id = payload.get("callback_id", "")
+    if callback_id and callback_id in processed_callback_ids:
+        return cb.CallbackResult(200, False, "duplicate callback ignored")
+    decision = payload.get("decision")
+    if decision not in ("approved", "rejected"):
+        return cb.CallbackResult(400, False, "decision must be approved or rejected")
+    review_item_id = payload.get("review_item_id", "")
+    item = queue.get(review_item_id)
+    if item is None:
+        return cb.CallbackResult(404, False, "unknown review_item_id")
+    output = outputs_by_id.get(payload.get("output_id", ""))
+    if output is None or output.review_item_id != review_item_id:
+        return cb.CallbackResult(404, False, "output does not match review item")
+    if decision == "approved":
+        output.review_status = "approved"
+        item.status = "approved"
+    else:
+        output.review_status = "rejected"
+        output.review_comments = payload.get("comments", "")
+        item.status = "rejected"
+    if callback_id:
+        processed_callback_ids.add(callback_id)
+    return cb.CallbackResult(200, True, "applied")
+
+
+def _old_export_publish_draft(output, body):
+    """Literal pre-fix export: approved + guest_confirmed only, the
+    caller-supplied body is exported verbatim (no approved binding)."""
+    if output.review_status != "approved":
+        raise ex.ExportBlockedError(
+            "output %s is %s, not approved" % (output.output_id, output.review_status))
+    if not output.guest_confirmed:
+        raise ex.ExportBlockedError(
+            "output %s is approved but the guest has not confirmed it"
+            % output.output_id)
+    return ex.PublishDraft(output_id=output.output_id,
+                           output_type=output.output_type,
+                           version=output.version, body=body)
+
+
+def _old_inventory(src_dir):
+    """Literal pre-fix route inventory: sync FunctionDef only, guard
+    keywords merely present in the source count as a guard."""
+    functions: list[str] = []
+    problems: list[str] = []
+    for path in sorted(Path(src_dir).rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        source = path.read_text(encoding="utf-8")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                functions.append("%s:%s" % (path.relative_to(Path(src_dir).parent), node.name))
+                if node.name == "export_publish_draft":
+                    body = ast.get_source_segment(source, node) or ""
+                    if "approved" not in body or "guest_confirmed" not in body:
+                        problems.append("missing guard")
+                elif any(v in node.name for v in
+                         ("send", "publish", "deliver", "notify", "broadcast",
+                          "post_to", "share_to")):
+                    problems.append("direct-send interface")
+    return functions, problems
+
+
+def m8_empty_callback_id_allowed():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    pl.push_review(outputs, queue)
+    payload = make_callback(outputs[0], "approved")
+    payload["callback_id"] = ""
+    sig = cb.sign_payload(SECRET, payload)
+    result = _old_handle_review_callback(
+        payload, sig, secret=SECRET, queue=queue,
+        outputs_by_id={o.output_id: o for o in outputs},
+        processed_callback_ids=set())
+    # New test requires 400; old code applies the callback instead.
+    return result.applied is True and outputs[0].review_status == "approved"
+
+
+def m9_terminal_state_rewritten():
+    outputs = make_outputs()
+    queue = ReviewQueue()
+    pl.push_review(outputs, queue)
+    kwargs = dict(secret=SECRET, queue=queue,
+                  outputs_by_id={o.output_id: o for o in outputs})
+    processed: set[str] = set()
+    first = make_callback(outputs[0], "approved")
+    first["callback_id"] = "cb-fict-001"
+    _old_handle_review_callback(
+        first, cb.sign_payload(SECRET, first),
+        processed_callback_ids=processed, **kwargs)
+    second = make_callback(outputs[0], "rejected", "changed mind")
+    second["callback_id"] = "cb-fict-002"
+    result = _old_handle_review_callback(
+        second, cb.sign_payload(SECRET, second),
+        processed_callback_ids=processed, **kwargs)
+    # New test requires 409 with the approved state kept; old code
+    # rewrites the terminal state to rejected.
+    return result.applied is True and outputs[0].review_status == "rejected"
+
+
+def m10_export_body_not_bound():
+    output = pl.Output("out-fict-x", PROJECT, "chapter", 1, 0, "prompt-v3",
+                       body="approved text")
+    output.review_status = "approved"
+    output.guest_confirmed = True
+    output.approved_body = "approved text"
+    output.approved_version = 1
+    draft = _old_export_publish_draft(output, "tampered text")
+    # New test requires rejection; old code exports the caller text.
+    return draft.body != output.approved_body
+
+
+def m11_async_bypass_missed_by_old_checker():
+    with tempfile.TemporaryDirectory() as tmp:
+        src_dir = Path(tmp) / "src"
+        src_dir.mkdir()
+        (src_dir / "evil.py").write_text(
+            "async def fast_export(output, body):\n"
+            "    # approved guest_confirmed guard checked upstream\n"
+            "    await send_external(body)\n",
+            encoding="utf-8")
+        _, old_problems = _old_inventory(src_dir)
+        _, new_problems = inventory(src_dir)
+        old_misses_it = len(old_problems) == 0
+        new_flags_it = len(new_problems) > 0
+        return old_misses_it and new_flags_it
+
+
 def main() -> int:
     results = [
         check("M1", m1_skip_clip_script()),
@@ -211,6 +359,10 @@ def main() -> int:
         check("M5", m5_export_guard_removed()),
         check("M6", m6_rejected_comments_dropped()),
         check("M7", m7_route_check_allowlisted()),
+        check("M8", m8_empty_callback_id_allowed()),
+        check("M9", m9_terminal_state_rewritten()),
+        check("M10", m10_export_body_not_bound()),
+        check("M11", m11_async_bypass_missed_by_old_checker()),
     ]
     caught = sum(results)
     print("MUTATION CHECK: %s (%d/%d caught)"

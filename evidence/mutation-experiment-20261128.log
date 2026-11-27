@@ -1,11 +1,24 @@
-MUTATION EXPERIMENT (old code + new test), 2026-11-28
-base commit (exact SHA): 8ffc4ffa3d8db7813155cd2dc696993126524f8c
-mutation: src/callbacks.py handle_review_callback signature gate replaced with
-  "if not True:  # MUTATED: signature check bypassed (old code)"
-new tests run: test_ac2_bad_signature_returns_401,
-  test_ac2_tampered_payload_returns_401
-result: 2 failed, both at the target assertion
-  "assert result.status_code == 401" (test_review_queue.py:155)
-  (bad signature was accepted instead of returning 401)
-restore: cp /tmp/callbacks.py.orig src/callbacks.py; git status clean
-regression after restore: 32 passed
+MUTATION EXPERIMENT (old code + new tests), 2026-11-28 rework r28
+base: pre-fix code restored from 2026-11-28 r1 files (callbacks.py, export.py, check_routes.py as read before rework)
+method: swap the three pre-fix files in, run the 14 new M1-M3 tests, restore the fixed files, re-run the full suite.
+---
+tests/test_review_queue.py:521: Failed
+=========================== short test summary info ============================
+FAILED tests/test_review_queue.py::test_ac2_empty_callback_id_rejected - Asse...
+FAILED tests/test_review_queue.py::test_ac2_missing_callback_id_rejected - As...
+FAILED tests/test_review_queue.py::test_ac2_whitespace_callback_id_rejected
+FAILED tests/test_review_queue.py::test_ac2_new_callback_after_approved_terminal_rejected
+FAILED tests/test_review_queue.py::test_ac2_new_callback_after_rejected_terminal_rejected
+FAILED tests/test_review_queue.py::test_ac2_approval_snapshots_body_and_version
+FAILED tests/test_review_queue.py::test_ac3_route_checker_flags_guard_keywords_without_enforcement
+FAILED tests/test_review_queue.py::test_ac3_route_checker_flags_async_bypass_with_guard_keywords
+FAILED tests/test_review_queue.py::test_ac3_route_checker_flags_async_direct_send_name
+FAILED tests/test_review_queue.py::test_export_rejects_caller_body_different_from_approved
+FAILED tests/test_review_queue.py::test_export_rejects_content_changed_after_approval
+FAILED tests/test_review_queue.py::test_export_rejects_version_changed_after_approval
+FAILED tests/test_review_queue.py::test_export_rejects_approved_without_snapshot
+================= 13 failed, 1 passed, 33 deselected in 0.49s ==================
+---
+restore: fixed files copied back from /tmp/2338-r28-new
+...............................................                          [100%]
+47 passed in 0.52s

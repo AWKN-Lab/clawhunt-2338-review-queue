@@ -14,12 +14,20 @@ review.
 
 - src/review_queue.py: in-memory review queue stub (integration point for the real queue)
 - src/pipeline.py: push_review (one L1 item per output type) and regenerate (rejected outputs only)
-- src/callbacks.py: review-result callback handling, HMAC-SHA256 verification, idempotent replays
+- src/callbacks.py: review-result callback handling, HMAC-SHA256 verification,
+  mandatory callback_id idempotency key, terminal-state guard
+  (approved/rejected cannot be rewritten by a different callback_id),
+  approval snapshots approved_body / approved_version for export binding
 - src/export.py: export_publish_draft, guarded by approved + guest_confirmed
+  and bound to the approved snapshot (caller body, current body and version
+  must all match the approved snapshot)
 - src/adoption.py: adoption-rate statistics per output type (approved / total)
-- scripts/check_routes.py: route inventory check (acceptance criterion 3)
-- scripts/mutation_check.py: mutation self-proof (7 mutations, all must be caught)
-- tests/test_review_queue.py: test suite (including the 3 platform acceptance criteria)
+- scripts/check_routes.py: route inventory check (acceptance criterion 3),
+  covers sync and async functions and requires the export guard to be an
+  actually enforced conditional raise, not mere guard keywords
+- scripts/mutation_check.py: mutation self-proof (11 mutations, all must be caught)
+- tests/test_review_queue.py: test suite (47 tests, including the 3 platform
+  acceptance criteria)
 - review_config.yaml: review level, output types, callback path, export guard
 - data/output_types.md: the four output types and what each review item carries
 
@@ -37,8 +45,8 @@ pytest.
 Direct runs:
 
 ```bash
-python3 -m pytest -q tests/                 # test suite
-python3 scripts/mutation_check.py           # mutation self-proof (7 mutations)
+python3 -m pytest -q tests/                 # test suite (47 tests)
+python3 scripts/mutation_check.py           # mutation self-proof (11 mutations)
 python3 scripts/check_routes.py             # route inventory check
 ```
 
@@ -52,21 +60,52 @@ python3 scripts/check_routes.py             # route inventory check
    state twice: see test_ac2_bad_signature_returns_401,
    test_ac2_missing_signature_returns_401,
    test_ac2_tampered_payload_returns_401,
-   test_ac2_duplicate_callback_does_not_modify_state.
+   test_ac2_duplicate_callback_does_not_modify_state. Rework 2026-11-28:
+   callback_id is a mandatory idempotency key (empty/missing/whitespace
+   returns 400), see test_ac2_empty_callback_id_rejected,
+   test_ac2_missing_callback_id_rejected,
+   test_ac2_whitespace_callback_id_rejected; approved/rejected are
+   terminal states a different callback_id cannot rewrite (409), see
+   test_ac2_new_callback_after_approved_terminal_rejected,
+   test_ac2_new_callback_after_rejected_terminal_rejected, while a replay
+   of the original callback still returns 200 duplicate-ignored, see
+   test_ac2_duplicate_callback_after_terminal_still_duplicate. Approval
+   snapshots the approved content and version, see
+   test_ac2_approval_snapshots_body_and_version.
 3. Route inventory check confirms no interface sends outputs externally
    without review: see test_ac3_route_inventory_passes,
    test_ac3_route_checker_flags_planted_direct_send,
-   test_ac3_route_checker_flags_missing_export_guard.
+   test_ac3_route_checker_flags_missing_export_guard,
+   test_ac3_route_checker_flags_guard_keywords_without_enforcement.
+   Rework 2026-11-28: the checker covers async functions and requires the
+   guard to be enforced by a conditional raise; a guard-keyword async
+   function that actually sends is caught, see
+   test_ac3_route_checker_flags_async_bypass_with_guard_keywords,
+   test_ac3_route_checker_flags_async_direct_send_name, and a legal async
+   export with a real guard passes, see
+   test_ac3_route_checker_passes_legal_async_export.
+
+Export binding (rework 2026-11-28): export_publish_draft only exports the
+approved snapshot's body and version; a caller body, a post-approval edit,
+or a version bump that differs from the snapshot is refused, see
+test_export_rejects_caller_body_different_from_approved,
+test_export_rejects_content_changed_after_approval,
+test_export_rejects_version_changed_after_approval,
+test_export_rejects_approved_without_snapshot.
 
 ## Boundaries and integration points
 
 - Sample uses a scripted in-memory review queue stub, not the real platform
   queue; production swaps ReviewQueue for the real queue client at the
   push_review call site, interface shape unchanged.
-- Callback verification is a pure function; production mounts it at
+- Callback verification is a pure function simulation; there is no real
+  HTTP route in this sample. Production mounts it at
   POST /api/ip/review-callbacks and reads the secret from the
   REVIEW_CALLBACK_SECRET environment variable. The secret is never logged
   or stored in a file.
+- Callback_id is a mandatory idempotency key; approved/rejected are
+  terminal states. Export is bound to the approved snapshot: only the
+  approved body at the approved version can be exported.
 - Adoption rate is approved / total per output type; a type with no
   outputs scores 0.0.
 - All data is fictional test data. No real personal information, company

@@ -2,14 +2,28 @@
 
 Acceptance criterion 3: the module must contain no interface that sends
 an AI output externally without review. This script inventories every
-top-level function in src/ and every outbound HTTP call, and fails when:
+top-level function in src/ (sync and async) and every outbound HTTP call,
+and fails when:
 
 - a function name carries a direct-send verb (send / publish / deliver /
   notify / broadcast / post_to / share_to) that is not the single
   allowlisted export entry point, or
+- a function body calls a direct-send callee (for example an async
+  function that awaits send_external), or
 - the allowlisted export entry point (export_publish_draft) does not
-  contain the approved + guest_confirmed guard, or
+  contain an actually enforced approved + guest_confirmed guard, or
 - any src file makes an outbound HTTP call (requests / httpx / urllib).
+
+Guard keywords alone prove nothing (M3 fix, 2026-11-28 rework): a guard
+counts as enforced only when an `if` whose test mentions approved or
+guest_confirmed raises inside its body. A function that merely mentions
+the keywords in a comment, a string, or an assignment -- or that checks
+them and then sends anyway -- is flagged. Async functions are inventoried
+exactly like sync ones.
+
+Disclosure: the sample callback is a pure-function simulation; there is
+no real HTTP route in this repository. Production mounts
+handle_review_callback at POST /api/ip/review-callbacks.
 
 Run: python3 scripts/check_routes.py [src-dir]
 Exit 0 only when the inventory is clean. Prints the inventory either way.
@@ -27,6 +41,38 @@ ALLOWLISTED_EXPORT = "export_publish_draft"
 HTTP_MODULES = ("requests", "httpx", "urllib")
 
 
+def _guard_is_enforced(func_node: ast.AST, source: str) -> bool:
+    """True only if an if-test on approved/guest_confirmed raises.
+
+    The test expression must mention the guard and the if body must
+    contain a raise: keywords in a comment, a string literal, or a plain
+    assignment do not count, and neither does a check that never raises.
+    """
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.If):
+            test_src = ast.get_source_segment(source, node.test) or ""
+            if "approved" in test_src or "guest_confirmed" in test_src:
+                if any(isinstance(n, ast.Raise) for n in ast.walk(node)):
+                    return True
+    return False
+
+
+def _direct_send_calls(func_node: ast.AST) -> list[str]:
+    """Callee names in the body that carry a direct-send verb."""
+    found: list[str] = []
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = ""
+            if isinstance(func, ast.Name):
+                name = func.id
+            elif isinstance(func, ast.Attribute):
+                name = func.attr
+            if name and any(v in name for v in DIRECT_SEND_VERBS):
+                found.append(name)
+    return found
+
+
 def inventory(src_dir: Path) -> tuple[list[str], list[str]]:
     """Return (functions, problems) for all .py files under src_dir."""
     functions: list[str] = []
@@ -35,8 +81,9 @@ def inventory(src_dir: Path) -> tuple[list[str], list[str]]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         source = path.read_text(encoding="utf-8")
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
-                functions.append("%s:%s" % (path.relative_to(src_dir.parent), node.name))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                kind = "async " if isinstance(node, ast.AsyncFunctionDef) else ""
+                functions.append("%s:%s%s" % (path.relative_to(src_dir.parent), kind, node.name))
                 if node.name == ALLOWLISTED_EXPORT:
                     body = ast.get_source_segment(source, node) or ""
                     if "approved" not in body or "guest_confirmed" not in body:
@@ -44,11 +91,28 @@ def inventory(src_dir: Path) -> tuple[list[str], list[str]]:
                             "%s: %s is missing the approved+guest_confirmed guard"
                             % (path.name, node.name)
                         )
-                elif any(v in node.name for v in DIRECT_SEND_VERBS):
-                    problems.append(
-                        "%s: %s looks like a direct-send interface"
-                        % (path.name, node.name)
-                    )
+                    elif not _guard_is_enforced(node, source):
+                        problems.append(
+                            "%s: %s mentions the guard keywords but never "
+                            "enforces them (no conditional raise)"
+                            % (path.name, node.name)
+                        )
+                    for callee in _direct_send_calls(node):
+                        problems.append(
+                            "%s: %s bypasses the guard via direct-send call %s"
+                            % (path.name, node.name, callee)
+                        )
+                else:
+                    if any(v in node.name for v in DIRECT_SEND_VERBS):
+                        problems.append(
+                            "%s: %s looks like a direct-send interface"
+                            % (path.name, node.name)
+                        )
+                    for callee in _direct_send_calls(node):
+                        problems.append(
+                            "%s: %s bypasses review via direct-send call %s"
+                            % (path.name, node.name, callee)
+                        )
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 names = []
                 if isinstance(node, ast.Import):
